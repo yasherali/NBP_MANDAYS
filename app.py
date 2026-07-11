@@ -17,7 +17,8 @@ import logging
 import os
 from pathlib import Path
 
-from flask import Flask, jsonify, render_template, request, send_from_directory
+from flask import Flask, jsonify, render_template, request, send_from_directory, session, redirect, url_for
+import yaml
 
 from services.watcher import DataStore, start_polling_fallback, start_watcher
 
@@ -28,24 +29,31 @@ BASE_DIR = Path(__file__).resolve().parent
 XLSX_PATH = Path(os.environ.get("XLSX_PATH", BASE_DIR / "dashboard.xlsx"))
 
 app = Flask(__name__, template_folder="templates", static_folder="static")
+app.secret_key = os.environ.get("FLASK_SECRET", "dev-secret-change-me")
 
 store = DataStore(XLSX_PATH)
 
 
 @app.route("/")
 def index():
+    if not session.get("logged_in"):
+        return redirect(url_for('login'))
     return render_template("index.html")
 
 
 @app.route("/api/data")
 def api_data():
     """Full dashboard payload: KPIs, streams, billing, tasks, insights, notifications."""
+    if not session.get("logged_in"):
+        return jsonify({"error": "unauthorized"}), 401
     return jsonify(store.data)
 
 
 @app.route("/api/status")
 def api_status():
     """Lightweight endpoint the frontend polls to detect whether the workbook changed."""
+    if not session.get("logged_in"):
+        return jsonify({"error": "unauthorized"}), 401
     return jsonify(store.status)
 
 
@@ -57,6 +65,8 @@ def _allowed_file(filename: str) -> bool:
 @app.route("/api/reload", methods=["POST"])
 def api_reload():
     """Manual refresh trigger (e.g. a 'Refresh now' button in the UI)."""
+    if not session.get("logged_in"):
+        return jsonify({"error": "unauthorized"}), 401
     store.reload()
     return jsonify(store.status)
 
@@ -64,6 +74,9 @@ def api_reload():
 @app.route("/api/upload", methods=["POST"])
 def api_upload():
     """Upload a replacement workbook and reload the dashboard immediately."""
+    if not session.get("logged_in"):
+        return jsonify({"success": False, "error": "unauthorized"}), 401
+
     if "file" not in request.files:
         return jsonify({"success": False, "error": "No file uploaded."}), 400
 
@@ -92,6 +105,37 @@ def api_upload():
 def favicon():
     return send_from_directory(app.static_folder, "images/favicon.ico") if \
         (Path(app.static_folder) / "images/favicon.ico").exists() else ("", 204)
+
+
+def _load_pin_from_file() -> str:
+    pin_file = Path(os.environ.get('PIN_FILE', BASE_DIR / 'pin.yml'))
+    try:
+        if pin_file.exists():
+            data = yaml.safe_load(pin_file.read_text()) or {}
+            return str(data.get('pin', '') or '')
+    except Exception:
+        logger.exception('Failed to read PIN file')
+    # fallback to environment variable
+    return str(os.environ.get('PIN', ''))
+
+
+@app.route('/login', methods=['GET', 'POST'])
+def login():
+    error = None
+    if request.method == 'POST':
+        pin = (request.form.get('pin') or '').strip()
+        expected = _load_pin_from_file()
+        if pin and expected and pin == expected:
+            session['logged_in'] = True
+            return redirect(url_for('index'))
+        error = 'Invalid PIN'
+    return render_template('login.html', error=error)
+
+
+@app.route('/logout')
+def logout():
+    session.pop('logged_in', None)
+    return redirect(url_for('login'))
 
 
 if __name__ == "__main__":

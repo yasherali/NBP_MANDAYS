@@ -327,6 +327,42 @@ table.dataTable.hover tbody tr:hover{ background:rgba(37,99,235,0.08) !important
 }
 @keyframes skeleton-loading{ 0%{ background-position:100% 50%; } 100%{ background-position:0 50%; } }
 
+/* ---------------------------------- OTP / PIN input ------------------------- */
+.otp-container{ display:flex; gap:12px; justify-content:center; margin-top:8px; }
+.otp-input{
+  width:52px; height:56px; border-radius:10px; border:1px solid var(--surface-border);
+  background:var(--surface-solid); color:var(--text-primary); font-size:22px; font-weight:700;
+  text-align:center; outline:none; box-shadow:var(--shadow); transition:transform .12s ease, border-color .12s ease;
+}
+.otp-input:focus{ border-color:var(--blue); transform:translateY(-4px); }
+.otp-input::placeholder{ color:var(--text-secondary); }
+
+/* login card logo */
+.logo-wrap{ display:flex; justify-content:center; }
+.login-logo{ width:96px; height:96px; border-radius:14px; object-fit:contain; background:transparent; padding:6px; box-shadow:0 8px 30px rgba(0,0,0,0.28); }
+
+/* optional login card background image (place file at static/images/login-card-bg.png)
+   If present the card will use the image and a subtle dark overlay for contrast */
+.login-card{
+  position:relative;
+  overflow:visible;
+  background-image: url('/static/images/login-card-bg.png');
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  border-radius:14px;
+}
+.login-card::before{
+  content:'';
+  position:absolute; inset:0; border-radius:14px;
+  background:linear-gradient(180deg, rgba(2,6,23,0.45), rgba(2,6,23,0.55));
+  pointer-events:none;
+}
+.login-card > *{ position:relative; z-index:2; }
+
+
+
+
 /* ---------------------------------- Utility ---------------------------------- */
 .section-title{ font-family:'Space Grotesk',sans-serif; font-weight:600; font-size:15px; margin:26px 2px 14px; }
 .text-secondary-custom{ color:var(--text-secondary) !important; }

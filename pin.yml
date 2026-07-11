@@ -1,0 +1,2 @@
+# PIN for dashboard login. Edit this file after deployment to change the PIN.
+pin: "123456"
