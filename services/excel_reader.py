@@ -31,6 +31,8 @@ import openpyxl
 from openpyxl.utils import range_boundaries
 from openpyxl.utils.cell import coordinate_from_string, get_column_letter
 
+from services.sharepoint import ensure_local_workbook, is_sharepoint_configured
+
 logger = logging.getLogger("excel_reader")
 
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -403,6 +405,7 @@ def _build_notifications(streams: list[dict], total: dict) -> list[dict]:
 
 def load_workbook_data(path: str | Path) -> dict:
     """Main entry point: read the workbook and return the full JSON payload."""
+    path = ensure_local_workbook(path)
     path = Path(path)
     wb_values = openpyxl.load_workbook(path, data_only=True)
     wb_raw = openpyxl.load_workbook(path, data_only=False)
@@ -441,6 +444,8 @@ def load_workbook_data(path: str | Path) -> dict:
         "meta": {
             "generated_at": datetime.now().isoformat(),
             "source_file": path.name,
+            "source_path": str(path),
+            "source_type": "sharepoint" if is_sharepoint_configured() else "local",
             "sheet_names": wb_values.sheetnames,
             "task_count": len(tasks),
             "stream_count": len(streams),

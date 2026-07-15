@@ -20,6 +20,7 @@ from pathlib import Path
 from flask import Flask, jsonify, render_template, request, send_from_directory, session, redirect, url_for
 import yaml
 
+from services.sharepoint import is_sharepoint_configured
 from services.watcher import DataStore, start_polling_fallback, start_watcher
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -57,11 +58,6 @@ def api_status():
     return jsonify(store.status)
 
 
-def _allowed_file(filename: str) -> bool:
-    allowed = {".xlsx", ".xlsm", ".xls"}
-    return Path(filename).suffix.lower() in allowed
-
-
 @app.route("/api/reload", methods=["POST"])
 def api_reload():
     """Manual refresh trigger (e.g. a 'Refresh now' button in the UI)."""
@@ -69,36 +65,6 @@ def api_reload():
         return jsonify({"error": "unauthorized"}), 401
     store.reload()
     return jsonify(store.status)
-
-
-@app.route("/api/upload", methods=["POST"])
-def api_upload():
-    """Upload a replacement workbook and reload the dashboard immediately."""
-    if not session.get("logged_in"):
-        return jsonify({"success": False, "error": "unauthorized"}), 401
-
-    if "file" not in request.files:
-        return jsonify({"success": False, "error": "No file uploaded."}), 400
-
-    upload = request.files["file"]
-    if upload.filename == "" or not _allowed_file(upload.filename):
-        return jsonify({"success": False, "error": "Please upload a valid Excel file (.xlsx, .xlsm, .xls)."}), 400
-
-    target_path = XLSX_PATH
-    temp_path = target_path.parent / f"{target_path.name}.upload.tmp"
-    try:
-        upload.save(str(temp_path))
-        os.replace(str(temp_path), str(target_path))
-        store.reload()
-        return jsonify({"success": True, "file": target_path.name, "version": store.status["version"]})
-    except Exception as exc:
-        logger.exception("Failed to save uploaded workbook")
-        try:
-            if temp_path.exists():
-                temp_path.unlink()
-        except OSError:
-            pass
-        return jsonify({"success": False, "error": str(exc)}), 500
 
 
 @app.route("/favicon.ico")
@@ -139,7 +105,7 @@ def logout():
 
 
 if __name__ == "__main__":
-    if not XLSX_PATH.exists():
+    if not XLSX_PATH.exists() and not is_sharepoint_configured():
         logger.warning("Workbook not found at %s - the dashboard will show empty data until it exists.", XLSX_PATH)
 
     start_watcher(store)

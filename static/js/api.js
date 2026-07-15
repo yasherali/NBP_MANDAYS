@@ -27,13 +27,6 @@ const DashboardAPI = (() => {
     return res.json();
   }
 
-  async function uploadWorkbook(file) {
-    const form = new FormData();
-    form.append('file', file);
-    const res = await fetch('/api/upload', { method: 'POST', body: form });
-    return res.json();
-  }
-
   function onUpdate(cb) {
     listeners.push(cb);
   }
@@ -62,5 +55,5 @@ const DashboardAPI = (() => {
     setInterval(() => pollOnce(), POLL_INTERVAL_MS);
   }
 
-  return { startPolling, onUpdate, forceReload, uploadWorkbook, pollOnce };
+  return { startPolling, onUpdate, forceReload, pollOnce };
 })();

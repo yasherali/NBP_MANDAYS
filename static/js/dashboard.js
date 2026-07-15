@@ -386,36 +386,6 @@ function setupRefreshButton() {
   });
 }
 
-function setupUploadButton() {
-  const uploadBtn = document.getElementById('uploadBtn');
-  const uploadInput = document.getElementById('uploadInput');
-
-  uploadBtn.addEventListener('click', () => uploadInput.click());
-  uploadInput.addEventListener('change', async (event) => {
-    const file = event.target.files[0];
-    if (!file) return;
-    if (!file.name.match(/\.(xlsx|xlsm|xls)$/i)) {
-      showToast('Please select a valid Excel workbook (.xlsx, .xlsm, .xls).', 'danger');
-      uploadInput.value = '';
-      return;
-    }
-
-    showToast('Uploading workbook...', 'info');
-    try {
-      const result = await DashboardAPI.uploadWorkbook(file);
-      if (!result.success) {
-        throw new Error(result.error || 'Upload failed');
-      }
-      await DashboardAPI.pollOnce({ initial: true });
-      showToast(`Workbook uploaded: ${result.file}`, 'success');
-    } catch (err) {
-      showToast(`Upload failed: ${err.message}`, 'danger');
-    } finally {
-      uploadInput.value = '';
-    }
-  });
-}
-
 // ------------------------------------------------------------------- boot
 document.addEventListener('DOMContentLoaded', () => {
   setupTheme();
@@ -423,7 +393,6 @@ document.addEventListener('DOMContentLoaded', () => {
   setupFilters();
   setupTopbarClock();
   setupRefreshButton();
-  setupUploadButton();
 
   buildKpiCards();
   DashboardCharts.initAll();
