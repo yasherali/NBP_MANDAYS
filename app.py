@@ -142,4 +142,4 @@ if __name__ == "__main__":
     logger.info("Starting NBP Executive Dashboard on http://127.0.0.1:%s", port)
     # use_reloader=False: the reloader would spawn a second process and duplicate
     # the file watcher / background threads.
-    app.run(host="0.0.0.0", port=port, debug=debug, use_reloader=False)
+    app.run(host="0.0.0.0", port=port, debug=debug, use_reloader=False, threaded=True)
