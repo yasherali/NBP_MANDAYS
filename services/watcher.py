@@ -132,3 +132,34 @@ def start_polling_fallback(store: DataStore, interval: float = 3.0) -> threading
     t = threading.Thread(target=_poll, daemon=True)
     t.start()
     return t
+
+
+def start_sharepoint_sync(store: DataStore, interval: float = 120.0) -> threading.Thread:
+    """
+    Periodically pulls the latest workbook from SharePoint (if configured) into
+    the local watched path, on its own independent interval - deliberately NOT
+    part of load_workbook_data()/store.reload(). Downloading changes the local
+    file's mtime, which the existing watchdog observer / mtime-poller above
+    will pick up on their own and trigger a normal (download-free) local
+    reload. Keeping "fetch from SharePoint" and "reload changed local file"
+    as two separate loops prevents the self-triggering download loop that
+    previously caused Windows PermissionError ([WinError 5]) races.
+    """
+    from services.sharepoint import ensure_local_workbook, is_sharepoint_configured
+
+    if not is_sharepoint_configured():
+        logger.info("SharePoint not configured; skipping periodic SharePoint sync.")
+        return None  # type: ignore[return-value]
+
+    def _sync():
+        while True:
+            try:
+                ensure_local_workbook(store.xlsx_path)
+            except Exception:  # noqa: BLE001
+                logger.exception("SharePoint sync failed")
+            time.sleep(interval)
+
+    t = threading.Thread(target=_sync, daemon=True)
+    t.start()
+    logger.info("SharePoint sync started (every %.0fs).", interval)
+    return t

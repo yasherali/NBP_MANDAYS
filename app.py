@@ -20,8 +20,8 @@ from pathlib import Path
 from flask import Flask, jsonify, render_template, request, send_from_directory, session, redirect, url_for
 import yaml
 
-from services.sharepoint import is_sharepoint_configured
-from services.watcher import DataStore, start_polling_fallback, start_watcher
+from services.sharepoint import ensure_local_workbook, is_sharepoint_configured
+from services.watcher import DataStore, start_polling_fallback, start_sharepoint_sync, start_watcher
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("app")
@@ -31,6 +31,10 @@ XLSX_PATH = Path(os.environ.get("XLSX_PATH", BASE_DIR / "dashboard.xlsx"))
 
 app = Flask(__name__, template_folder="templates", static_folder="static")
 app.secret_key = os.environ.get("FLASK_SECRET", "dev-secret-change-me")
+
+if is_sharepoint_configured():
+    logger.info("SharePoint configured - fetching initial workbook copy before startup.")
+    ensure_local_workbook(XLSX_PATH)
 
 store = DataStore(XLSX_PATH)
 
@@ -60,9 +64,22 @@ def api_status():
 
 @app.route("/api/reload", methods=["POST"])
 def api_reload():
-    """Manual refresh trigger (e.g. a 'Refresh now' button in the UI)."""
+    """
+    Manual refresh trigger (the 'Refresh now' button in the UI).
+
+    Unlike the automatic local file watcher/poller (which only re-parses
+    whatever is already on disk), a manual click here should feel like
+    "get me the latest from SharePoint right now" - so if SharePoint is
+    configured we force a fresh download before re-parsing, rather than
+    waiting for the next periodic sync interval (default every 2 minutes).
+    """
     if not session.get("logged_in"):
         return jsonify({"error": "unauthorized"}), 401
+    if is_sharepoint_configured():
+        try:
+            ensure_local_workbook(XLSX_PATH)
+        except Exception:  # noqa: BLE001
+            logger.exception("Manual refresh: SharePoint download failed, falling back to local cache.")
     store.reload()
     return jsonify(store.status)
 
@@ -110,6 +127,15 @@ if __name__ == "__main__":
 
     start_watcher(store)
     start_polling_fallback(store, interval=3.0)
+
+    # Automatic periodic SharePoint sync is OFF by default: refreshing now
+    # happens only when the user clicks "Refresh" (see /api/reload), which
+    # also avoids hitting Microsoft Graph's throttling limits from constant
+    # background polling. Set SHAREPOINT_AUTO_SYNC_ENABLED=1 to re-enable a
+    # periodic background pull (interval via SHAREPOINT_SYNC_INTERVAL_SECONDS,
+    # default 120s) if you want that behavior back in the future.
+    if os.environ.get("SHAREPOINT_AUTO_SYNC_ENABLED", "0") == "1":
+        start_sharepoint_sync(store, interval=float(os.environ.get("SHAREPOINT_SYNC_INTERVAL_SECONDS", 120)))
 
     port = int(os.environ.get("PORT", 5000))
     debug = os.environ.get("FLASK_DEBUG", "1") == "1"

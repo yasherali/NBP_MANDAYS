@@ -31,7 +31,7 @@ import openpyxl
 from openpyxl.utils import range_boundaries
 from openpyxl.utils.cell import coordinate_from_string, get_column_letter
 
-from services.sharepoint import ensure_local_workbook, is_sharepoint_configured
+from services.sharepoint import is_sharepoint_configured
 
 logger = logging.getLogger("excel_reader")
 
@@ -404,64 +404,80 @@ def _build_notifications(streams: list[dict], total: dict) -> list[dict]:
 
 
 def load_workbook_data(path: str | Path) -> dict:
-    """Main entry point: read the workbook and return the full JSON payload."""
-    path = ensure_local_workbook(path)
+    """
+    Main entry point: read the workbook and return the full JSON payload.
+
+    NOTE: this function only ever reads the local file at `path`. It does NOT
+    reach out to SharePoint - that's handled separately by a dedicated sync
+    loop (see services.sharepoint.ensure_local_workbook, invoked periodically
+    by services.watcher.start_sharepoint_sync). Keeping those two concerns
+    separate avoids a self-triggering loop where downloading a fresh copy
+    changes the file's mtime, which the local watcher/poller picks up and
+    reloads, which - if it also re-downloaded - would race against the
+    previous download's still-open file handles and fail with
+    "PermissionError: [WinError 5] Access is denied" on Windows.
+    """
     path = Path(path)
     wb_values = openpyxl.load_workbook(path, data_only=True)
     wb_raw = openpyxl.load_workbook(path, data_only=False)
+    try:
+        mandays_ws = _find_sheet(wb_values, "manday", "task", "raw")
+        targets_ws = _find_sheet(wb_values, "target", "summary")
+        billing_ws = _find_sheet(wb_values, "billing", "bill")
 
-    mandays_ws = _find_sheet(wb_values, "manday", "task", "raw")
-    targets_ws = _find_sheet(wb_values, "target", "summary")
-    billing_ws = _find_sheet(wb_values, "billing", "bill")
+        mandays_ws_raw = wb_raw[mandays_ws.title] if mandays_ws is not None and mandays_ws.title in wb_raw.sheetnames else None
+        targets_ws_raw = wb_raw[targets_ws.title] if targets_ws is not None and targets_ws.title in wb_raw.sheetnames else None
+        billing_ws_raw = wb_raw[billing_ws.title] if billing_ws is not None and billing_ws.title in wb_raw.sheetnames else None
 
-    mandays_ws_raw = wb_raw[mandays_ws.title] if mandays_ws is not None and mandays_ws.title in wb_raw.sheetnames else None
-    targets_ws_raw = wb_raw[targets_ws.title] if targets_ws is not None and targets_ws.title in wb_raw.sheetnames else None
-    billing_ws_raw = wb_raw[billing_ws.title] if billing_ws is not None and billing_ws.title in wb_raw.sheetnames else None
+        tasks = _parse_mandays(mandays_ws, mandays_ws_raw, wb_raw, wb_values) if mandays_ws is not None else []
+        streams, total = _parse_targets(targets_ws, targets_ws_raw, wb_raw, wb_values) if targets_ws is not None else ([], {})
+        billing = _parse_billing(billing_ws, billing_ws_raw, wb_raw, wb_values) if billing_ws is not None else []
 
-    tasks = _parse_mandays(mandays_ws, mandays_ws_raw, wb_raw, wb_values) if mandays_ws is not None else []
-    streams, total = _parse_targets(targets_ws, targets_ws_raw, wb_raw, wb_values) if targets_ws is not None else ([], {})
-    billing = _parse_billing(billing_ws, billing_ws_raw, wb_raw, wb_values) if billing_ws is not None else []
+        # Contribution % of YTD approved per stream (for pie chart)
+        ytd_sum = sum(s["ytd_approved"] for s in streams) or 1
+        for s in streams:
+            s["contribution_pct"] = round((s["ytd_approved"] / ytd_sum) * 100, 1)
 
-    # Contribution % of YTD approved per stream (for pie chart)
-    ytd_sum = sum(s["ytd_approved"] for s in streams) or 1
-    for s in streams:
-        s["contribution_pct"] = round((s["ytd_approved"] / ytd_sum) * 100, 1)
+        # Responsible-person performance (rollup of streams they own)
+        responsible_perf: dict[str, float] = {}
+        for s in streams:
+            who = s.get("responsible") or "Unassigned"
+            responsible_perf[who] = responsible_perf.get(who, 0) + (s["ytd_approved"] or 0)
+        responsible_perf_list = [{"responsible": k, "ytd_approved": round(v, 2)} for k, v in
+                                  sorted(responsible_perf.items(), key=lambda kv: kv[1], reverse=True)]
 
-    # Responsible-person performance (rollup of streams they own)
-    responsible_perf: dict[str, float] = {}
-    for s in streams:
-        who = s.get("responsible") or "Unassigned"
-        responsible_perf[who] = responsible_perf.get(who, 0) + (s["ytd_approved"] or 0)
-    responsible_perf_list = [{"responsible": k, "ytd_approved": round(v, 2)} for k, v in
-                              sorted(responsible_perf.items(), key=lambda kv: kv[1], reverse=True)]
+        # Distinct filter dimensions
+        areas = sorted({str(t["stream"]) for t in tasks if t.get("stream")})
+        responsibles = sorted({str(s["responsible"]) for s in streams if s.get("responsible")})
+        sprints = sorted({str(t["sprint"]) for t in tasks if t.get("sprint")})
 
-    # Distinct filter dimensions
-    areas = sorted({str(t["stream"]) for t in tasks if t.get("stream")})
-    responsibles = sorted({str(s["responsible"]) for s in streams if s.get("responsible")})
-    sprints = sorted({str(t["sprint"]) for t in tasks if t.get("sprint")})
-
-    payload = {
-        "meta": {
-            "generated_at": datetime.now().isoformat(),
-            "source_file": path.name,
-            "source_path": str(path),
-            "source_type": "sharepoint" if is_sharepoint_configured() else "local",
-            "sheet_names": wb_values.sheetnames,
-            "task_count": len(tasks),
-            "stream_count": len(streams),
-        },
-        "total": total,
-        "streams": streams,
-        "billing": billing,
-        "tasks": tasks,
-        "responsible_performance": responsible_perf_list,
-        "insights": _build_insights(streams, total, tasks),
-        "notifications": _build_notifications(streams, total),
-        "filters": {
-            "areas": areas,
-            "responsibles": responsibles,
-            "sprints": sprints,
-            "months": MONTHS,
-        },
-    }
-    return payload
+        payload = {
+            "meta": {
+                "generated_at": datetime.now().isoformat(),
+                "source_file": path.name,
+                "source_path": str(path),
+                "source_type": "sharepoint" if is_sharepoint_configured() else "local",
+                "sheet_names": wb_values.sheetnames,
+                "task_count": len(tasks),
+                "stream_count": len(streams),
+            },
+            "total": total,
+            "streams": streams,
+            "billing": billing,
+            "tasks": tasks,
+            "responsible_performance": responsible_perf_list,
+            "insights": _build_insights(streams, total, tasks),
+            "notifications": _build_notifications(streams, total),
+            "filters": {
+                "areas": areas,
+                "responsibles": responsibles,
+                "sprints": sprints,
+                "months": MONTHS,
+            },
+        }
+        return payload
+    finally:
+        # Always release the file handles, even on error, so the file is never
+        # left locked for a subsequent SharePoint download/replace on Windows.
+        wb_values.close()
+        wb_raw.close()

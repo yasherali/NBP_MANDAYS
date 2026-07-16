@@ -17,6 +17,7 @@ import base64
 import json
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Any
 from urllib import error, parse, request
@@ -220,6 +221,39 @@ def build_graph_download_url(config: dict[str, str]) -> str:
         return f"https://graph.microsoft.com/v1.0/sites/{encoded_site_ref}/drive/root:{encoded_file_path}:/content"
 
 
+def _replace_with_retry(temp_path: Path, target_path: Path, attempts: int = 5, base_delay: float = 0.4) -> None:
+    """
+    Rename temp_path onto target_path, retrying on Windows file-lock errors.
+
+    A transient lock (antivirus scanning the new file, OneDrive/Explorer
+    briefly indexing it, or a not-yet-released handle from a just-finished
+    read elsewhere in the app) can make os.replace() raise PermissionError
+    even though nothing is persistently wrong. Retrying with a short backoff
+    resolves these without surfacing an error to the user.
+    """
+    last_exc: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            temp_path.replace(target_path)
+            return
+        except PermissionError as exc:
+            last_exc = exc
+            if attempt < attempts:
+                delay = base_delay * (2 ** (attempt - 1))
+                logger.warning(
+                    "File replace locked (attempt %d/%d), retrying in %.1fs: %s",
+                    attempt, attempts, delay, exc,
+                )
+                time.sleep(delay)
+    # All attempts exhausted - clean up the temp file and surface the error.
+    if temp_path.exists():
+        try:
+            temp_path.unlink()
+        except OSError:
+            pass
+    raise last_exc
+
+
 def ensure_local_workbook(path: str | Path) -> Path:
     """Download the workbook from SharePoint to a local cached file when configured."""
     target_path = Path(path)
@@ -311,7 +345,7 @@ def ensure_local_workbook(path: str | Path) -> Path:
             raise RuntimeError("SharePoint workbook download produced an empty file")
 
         logger.info("Downloaded workbook from SharePoint (%d bytes)", temp_path.stat().st_size)
-        temp_path.replace(target_path)
+        _replace_with_retry(temp_path, target_path)
         logger.info("Downloaded workbook saved to %s", target_path)
         return target_path
     except Exception as exc:  # noqa: BLE001
@@ -320,4 +354,3 @@ def ensure_local_workbook(path: str | Path) -> Path:
             logger.info("Falling back to local cache: %s", target_path)
             return target_path
         raise
-
