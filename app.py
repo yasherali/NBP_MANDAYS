@@ -138,8 +138,19 @@ if __name__ == "__main__":
         start_sharepoint_sync(store, interval=float(os.environ.get("SHAREPOINT_SYNC_INTERVAL_SECONDS", 120)))
 
     port = int(os.environ.get("PORT", 5000))
-    debug = os.environ.get("FLASK_DEBUG", "1") == "1"
     logger.info("Starting NBP Executive Dashboard on http://127.0.0.1:%s", port)
-    # use_reloader=False: the reloader would spawn a second process and duplicate
-    # the file watcher / background threads.
-    app.run(host="0.0.0.0", port=port, debug=debug, use_reloader=False, threaded=True)
+
+    try:
+        from waitress import serve
+        logger.info("Serving via waitress (production-grade, multi-threaded WSGI server).")
+        serve(app, host="0.0.0.0", port=port, threads=8)
+    except ImportError:
+        logger.warning(
+            "waitress is not installed (pip install waitress) - falling back to "
+            "Flask's built-in dev server. This works but is less robust under "
+            "concurrent requests, especially on Windows."
+        )
+        debug = os.environ.get("FLASK_DEBUG", "0") == "1"
+        # use_reloader=False: the reloader would spawn a second process and
+        # duplicate the file watcher / background threads.
+        app.run(host="0.0.0.0", port=port, debug=debug, use_reloader=False, threaded=True)
